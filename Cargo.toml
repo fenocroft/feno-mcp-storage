@@ -1,0 +1,31 @@
+[package]
+name = "feno-mcp-storage"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+
+[dependencies]
+anyhow = "1"
+feno-plugin-sdk = { git = "https://github.com/fenocroft/feno-plugin-sdk.git", tag = "v0.1.0" }
+futures-util = "0.3"
+getrandom = "0.4"
+hex = "0.4"
+# Tungstenite's debug/trace messages can include authentication frames.
+log = { version = "0.4", features = ["max_level_info"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls-no-provider"] }
+rmcp = { version = ">=3.6.0", default-features = false }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+time = { version = "0.3", features = ["formatting", "parsing", "macros"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "process", "fs", "io-util", "time"] }
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
+webpki = { package = "rustls-webpki", version = "0.103" }
+webpki-roots = "1"
+x509-parser = "0.18"
+
+[dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
+tempfile = "3"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
