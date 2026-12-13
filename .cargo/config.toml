@@ -1,0 +1,5 @@
+# Ubuntu's native arm64 and amd64 musl-tools packages expose musl-gcc.
+# Cross-compilers can override these through the host environment.
+[env]
+CC_aarch64_unknown_linux_musl = "musl-gcc"
+CC_x86_64_unknown_linux_musl = "musl-gcc"
