@@ -337,8 +337,8 @@ dependencies = [
 
 [[package]]
 name = "feno-plugin-sdk"
-version = "0.1.0"
-source = "git+https://github.com/fenocroft/feno-plugin-sdk.git?tag=v0.1.0#c13a759a86bc912f1c4b3933e5d9e6104c17150c"
+version = "0.1.1"
+source = "git+https://github.com/fenocroft/feno-plugin-sdk.git?tag=v0.1.1#7f0e50c68571df33460487fdb7a323d9e6d7cfa6"
 dependencies = [
  "anyhow",
  "async-trait",

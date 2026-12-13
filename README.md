@@ -78,11 +78,11 @@ TrueNAS inventory and temperature data are generally available, but firmware ver
 
 ## SEP-3415 events
 
-Each available event supports `events/poll` and `events/stream`. Push subscriptions use the same sampling implementation, with a 15-second interval. The first poll records a baseline without emitting history. Subsequent polls compare current observations to a signed cursor scoped to the event, filter and configured backend.
+Each available event supports `events/poll` and `events/stream`. Push subscriptions use the same sampling implementation, with a 15-second interval. The first sample reports pools already outside `ONLINE`, existing vdev errors, and current SMART health, spare and temperature warnings. Existing vdev counts are absolute values; `deltas` contains only increases measured against a prior sample. SMART sector counts need a prior reading before they can trigger an event. Existing TrueNAS alerts and replication failures are baselined silently. Subsequent samples compare against a signed cursor scoped to the event, filter and configured backend; unchanged conditions do not repeat.
 
 | Event | Conditions |
 | --- | --- |
-| `pool.degraded_or_errors` | A pool leaves `ONLINE`, or any vdev read/write/checksum counter increases. |
+| `pool.degraded_or_errors` | A pool is first seen outside `ONLINE` or leaves `ONLINE`; a vdev has existing read/write/checksum errors on first observation or its counters increase. |
 | `disk.smart_warning` | Failed SMART assessment, increased reallocated/pending sectors, NVMe spare below threshold, or temperature at or above `max_temp_c` (default 55). |
 | `replication_or_alert.failed` | New TrueNAS warning-or-higher alert, or a failed/aborted replication run. |
 

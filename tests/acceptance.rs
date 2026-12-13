@@ -81,14 +81,18 @@ impl StdioMcp {
         self.id += 1;
         self.send(json!({"jsonrpc":"2.0","id": self.id, "method": method, "params": params}))
             .await;
+        let reply = self.receive().await;
+        assert_eq!(reply["id"], self.id, "{reply}");
+        reply
+    }
+
+    async fn receive(&mut self) -> Value {
         let line = timeout(Duration::from_secs(10), self.output.next_line())
             .await
             .unwrap()
             .unwrap()
             .unwrap();
-        let reply: Value = serde_json::from_str(&line).unwrap();
-        assert_eq!(reply["id"], self.id, "{reply}");
-        reply
+        serde_json::from_str(&line).unwrap()
     }
 
     async fn call(&mut self, name: &str, arguments: Value) -> Value {
@@ -240,6 +244,115 @@ fi
 }
 
 #[tokio::test]
+async fn initial_smart_warnings_are_delivered_over_poll_and_push() {
+    let dir = tempfile::tempdir().unwrap();
+    let ata_path = dir.path().join("ata");
+    let nvme_path = dir.path().join("nvme");
+    shell_fixture(
+        &dir,
+        "smartctl",
+        &format!(
+            r#"
+case "$*" in
+    "--scan -j")
+        printf '%s\n' '{{"devices":[{{"name":"/dev/sda","type":"sat"}},{{"name":"/dev/nvme0","type":"nvme"}}]}}' ;;
+    "-HjA -d sat /dev/sda")
+        /bin/cat '{}'
+        exit 8 ;;
+    "-HjA -d nvme /dev/nvme0")
+        /bin/cat '{}' ;;
+    *) exit 1 ;;
+esac
+"#,
+            ata_path.display(),
+            nvme_path.display(),
+        ),
+    );
+    let ata = |sectors| {
+        json!({
+            "smartctl": {"exit_status": 8}, "serial_number": "ATA-1", "model_name": "Mock NAS HDD",
+            "smart_status": {"passed": false}, "temperature": {"current": 33},
+            "ata_smart_attributes": {"table":[
+                {"id": 5, "name": "Reallocated_Sector_Ct", "raw": {"value": sectors}}
+            ]}
+        })
+    };
+    let nvme = json!({
+        "smartctl": {"exit_status": 0}, "serial_number": "NVME-1", "model_name": "Mock NVMe",
+        "smart_status": {"passed": true},
+        "nvme_smart_health_information_log": {
+            "temperature": 52, "available_spare": 100, "available_spare_threshold": 10
+        }
+    });
+    fs::write(&ata_path, ata(8).to_string()).unwrap();
+    fs::write(&nvme_path, nvme.to_string()).unwrap();
+    let env = [
+        ("STORAGE_BACKEND", "local"),
+        ("PATH", dir.path().to_str().unwrap()),
+    ];
+    let mut mcp = StdioMcp::start(&env).await;
+    let name = "disk.smart_warning";
+    let filter = json!({"max_temp_c": 52});
+    let initial = mcp.poll(name, filter.clone(), None, 10).await;
+    let events = initial["result"]["events"].as_array().unwrap();
+    assert_eq!(events.len(), 2, "{initial}");
+    assert!(
+        events
+            .iter()
+            .all(|event| event["data"]["deltas"] == json!({}))
+    );
+    assert!(events.iter().any(|event| {
+        let data = &event["data"];
+        data["serial"] == "ATA-1"
+            && data["passed"] == false
+            && data["reallocated_sectors"] == 8
+            && data["reasons"] == json!(["smart_failed"])
+    }));
+    assert!(events.iter().any(|event| {
+        let data = &event["data"];
+        data["serial"] == "NVME-1"
+            && data["temperature_c"] == 52.0
+            && data["reasons"] == json!(["high_temperature"])
+    }));
+
+    let mut stream = StdioMcp::start(&env).await;
+    let subscribed = stream
+        .request("events/stream", json!({"name": name, "arguments": filter}))
+        .await;
+    let subscription_id = &subscribed["result"]["subscriptionId"];
+    assert!(subscription_id.is_string(), "{subscribed}");
+    for event in events {
+        let notification = stream.receive().await;
+        assert_eq!(
+            notification["method"], "notifications/events/event",
+            "{notification}"
+        );
+        assert_eq!(&notification["params"]["subscriptionId"], subscription_id);
+        assert_eq!(notification["params"]["occurrence"]["data"], event["data"]);
+    }
+    let active = stream.receive().await;
+    assert_eq!(active["method"], "notifications/events/active");
+    assert!(active["params"]["cursor"].is_string());
+
+    let unchanged = mcp
+        .poll(name, filter.clone(), Some(&initial["result"]["cursor"]), 10)
+        .await;
+    assert_eq!(unchanged["result"]["events"], json!([]), "{unchanged}");
+    fs::write(&ata_path, ata(10).to_string()).unwrap();
+    let delta = mcp
+        .poll(name, filter, Some(&unchanged["result"]["cursor"]), 10)
+        .await;
+    let events = delta["result"]["events"].as_array().unwrap();
+    assert_eq!(events.len(), 1, "{delta}");
+    assert_eq!(events[0]["data"]["serial"], "ATA-1");
+    assert_eq!(events[0]["data"]["reasons"], json!(["reallocated_sectors"]));
+    assert_eq!(
+        events[0]["data"]["deltas"],
+        json!({"reallocated_sectors": 2})
+    );
+}
+
+#[tokio::test]
 async fn local_pools_datasets_and_write_gate() {
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("writes");
@@ -304,14 +417,15 @@ esac
 
     let name = "pool.degraded_or_errors";
     let base = mcp.poll(name, json!({}), None, 1).await;
-    fs::write(
-        &status,
-        online.replace("state: ONLINE", "state: DEGRADED").replace(
+    let degraded = online
+        .replace("state: ONLINE", "state: DEGRADED")
+        .replace("tank       ONLINE", "tank       DEGRADED")
+        .replace("mirror-0 ONLINE", "mirror-0 DEGRADED")
+        .replace(
             "sda    ONLINE      0     0     0",
-            "sda    ONLINE      1     0     2",
-        ),
-    )
-    .unwrap();
+            "sda    DEGRADED    1     0     2  too many errors",
+        );
+    fs::write(&status, &degraded).unwrap();
     let first = mcp
         .poll(name, json!({}), Some(&base["result"]["cursor"]), 1)
         .await;
@@ -333,6 +447,47 @@ esac
         events
             .iter()
             .any(|event| event["deltas"] == json!({"read": 1, "cksum": 2}))
+    );
+
+    // A new subscriber sees both existing conditions, paginated without invented deltas.
+    let initial = mcp.poll(name, json!({}), None, 1).await;
+    assert_eq!(initial["result"]["hasMore"], true, "{initial}");
+    let continuation = mcp
+        .poll(name, json!({}), Some(&initial["result"]["cursor"]), 1)
+        .await;
+    assert_eq!(continuation["result"]["hasMore"], false, "{continuation}");
+    let events = [
+        &initial["result"]["events"][0]["data"],
+        &continuation["result"]["events"][0]["data"],
+    ];
+    assert!(events.iter().all(|event| event["deltas"] == json!({})));
+    assert!(events.iter().any(|event| {
+        event["state"] == "DEGRADED" && event["reasons"] == json!(["pool_not_online"])
+    }));
+    assert!(events.iter().any(|event| {
+        event["vdev"] == "mirror-0/sda"
+            && event["reasons"] == json!(["read", "cksum"])
+            && event["read"] == 1
+            && event["cksum"] == 2
+    }));
+    let unchanged = mcp
+        .poll(name, json!({}), Some(&continuation["result"]["cursor"]), 10)
+        .await;
+    assert_eq!(unchanged["result"]["events"], json!([]), "{unchanged}");
+
+    // A counter reset is not an increase; a later error is measured from the reset.
+    fs::write(&status, degraded.replace("1     0     2", "0     0     0")).unwrap();
+    let reset = mcp
+        .poll(name, json!({}), Some(&unchanged["result"]["cursor"]), 10)
+        .await;
+    assert_eq!(reset["result"]["events"], json!([]), "{reset}");
+    fs::write(&status, degraded.replace("1     0     2", "0     0     1")).unwrap();
+    let increased = mcp
+        .poll(name, json!({}), Some(&reset["result"]["cursor"]), 10)
+        .await;
+    assert_eq!(
+        increased["result"]["events"][0]["data"]["deltas"],
+        json!({"cksum": 1})
     );
 
     let datasets = mcp
@@ -631,6 +786,11 @@ async fn truenas_rest_pin_ca_reads_events_and_writes() {
         2,
         "{reply}"
     );
+    let existing = mcp
+        .poll("replication_or_alert.failed", json!({}), None, 10)
+        .await;
+    assert_eq!(existing["result"]["events"], json!([]), "{existing}");
+    assert!(existing["result"]["cursor"].is_string());
     let nas_tool = mcp.call("list_nas_alerts_and_shares", json!({})).await;
     assert_eq!(nas_tool["truenas"]["alerts"][0]["level"], "WARNING");
     assert_eq!(nas_tool["truenas"]["services"][0]["state"], "RUNNING");

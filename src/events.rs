@@ -34,6 +34,7 @@ struct Observation {
     data: Value,
     counters: &'static [&'static str],
     warnings: &'static [&'static str],
+    report_existing_errors: bool,
 }
 
 impl Observation {
@@ -41,11 +42,16 @@ impl Observation {
         let mut reasons = Vec::new();
         let mut deltas = serde_json::Map::new();
         for (index, reason) in self.counters.iter().enumerate() {
-            if let (Some(before), Some(after)) = (previous[index], self.state[index])
-                && after > before
-            {
-                deltas.insert((*reason).to_owned(), json!(after - before));
-                reasons.push(*reason);
+            match (previous[index], self.state[index]) {
+                (Some(before), Some(after)) if after > before => {
+                    deltas.insert((*reason).to_owned(), json!(after - before));
+                    reasons.push(*reason);
+                }
+                (None, Some(after)) if self.report_existing_errors && after > 0 => {
+                    // An existing error is observable, but the increase is not.
+                    reasons.push(*reason);
+                }
+                _ => {}
             }
         }
         for (index, reason) in self.warnings.iter().enumerate() {
@@ -72,10 +78,14 @@ impl Observation {
 
 #[feno_plugin_sdk::async_trait]
 impl Sep3415EventSource for Storage {
+    fn emit_bootstrap_events(&self) -> bool {
+        true
+    }
+
     fn descriptors(&self) -> Vec<EventDescriptor> {
         let no_filters = json!({});
         [
-            (POOL, "A pool left ONLINE or vdev errors increased.", no_filters.clone(),
+            (POOL, "A pool is no longer ONLINE or vdev errors were detected.", no_filters.clone(),
                 self.nas.is_some() || self.local.as_ref().is_some_and(|local| local.has_pools())),
             (DISK, "SMART health, sector delta, spare or temperature warning.",
                 json!({"max_temp_c": {"type": "integer", "minimum": 1, "maximum": 125, "default": 55}}),
@@ -133,7 +143,7 @@ impl Sep3415EventSource for Storage {
                     .map_err(|_| Sep3415Error::InvalidCursor)?;
             }
         }
-        let baseline = previous.is_none() || page.truncated;
+        let baseline = page.truncated || (previous.is_none() && name == NAS);
         marks.retain(|key, _| observations.contains_key(key));
         let mut pending = Vec::new();
         for observation in observations.into_values() {
@@ -273,6 +283,7 @@ impl Storage {
                         data: alert,
                         counters: &[],
                         warnings: &["new_alert"],
+                        report_existing_errors: false,
                     });
                 }
                 for mut task in replications {
@@ -296,6 +307,7 @@ impl Storage {
                         data: task,
                         counters: &[],
                         warnings: &["replication_failed"],
+                        report_existing_errors: false,
                     });
                 }
             }
@@ -323,6 +335,7 @@ fn pool_observations(add: &mut impl FnMut(Observation), backend: &str, pool: Poo
         data: json!({"backend": backend, "pool": pool.name, "state": pool.state}),
         counters: &[],
         warnings: &["pool_not_online"],
+        report_existing_errors: false,
     });
     for vdev in pool.vdevs {
         add(Observation {
@@ -332,6 +345,7 @@ fn pool_observations(add: &mut impl FnMut(Observation), backend: &str, pool: Poo
                 "state": vdev.state, "read": vdev.read, "write": vdev.write, "cksum": vdev.cksum}),
             counters: &["read", "write", "cksum"],
             warnings: &[],
+            report_existing_errors: true,
         });
     }
 }
@@ -366,6 +380,7 @@ fn disk_observation(backend: &str, disk: Disk, max_temp: u8) -> Observation {
             "nvme_spare_below_threshold",
             "high_temperature",
         ],
+        report_existing_errors: false,
     }
 }
 
