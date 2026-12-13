@@ -1,0 +1,37 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+env:
+  CARGO_BUILD_JOBS: '3'
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: fenocroft/.github
+          ref: main
+          path: .release-ci
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: x86_64-unknown-linux-musl
+      - name: Test and lint
+        run: |
+          cargo fmt --all -- --check
+          cargo test --locked
+          cargo clippy --locked --all-targets -- -D warnings
+      - name: Verify musl binary and tool schema budget
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+          cargo build --locked --release --target x86_64-unknown-linux-musl
+          bin=target/x86_64-unknown-linux-musl/release/feno-mcp-storage
+          python3 .release-ci/scripts/release.py static "$bin"
+          "$bin" --tools-json > "$RUNNER_TEMP/storage-tools.json"
+          python3 .release-ci/scripts/release.py measure "$RUNNER_TEMP/storage-tools.json" storage

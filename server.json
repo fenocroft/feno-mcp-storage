@@ -1,0 +1,10 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "dev.fenocroft/storage",
+  "description": "TrueNAS and local ZFS storage inventory and SMART monitoring.",
+  "version": "0.1.0",
+  "repository": {
+    "url": "https://github.com/fenocroft/feno-mcp-storage",
+    "source": "github"
+  }
+}
